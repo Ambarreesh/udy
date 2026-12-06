@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Read Bharat Brahmee free online</title>
+  <meta name="description" content="Read Bharat Brahmee by Meenakshi free online: five chapters on prayer, the three worlds, the celestial bodies, naturopathy and the seven days of worship." />
+  <meta name="theme-color" content="#0A0909" />
+  <link rel="icon" href="assets/img/favicon.svg" type="image/svg+xml" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@300..700&family=Geist+Mono:wght@400;500&family=Literata:ital,opsz,wght@0,7..72,300..700;1,7..72,300..700&family=Noto+Sans+Brahmi&family=Noto+Serif+Tamil:wght@400;600&display=swap" />
+  <link rel="stylesheet" href="assets/css/base.css" />
+  <link rel="stylesheet" href="assets/css/reader.css" />
+  <script>
+    // apply saved reader settings before first paint
+    try {
+      const s = JSON.parse(localStorage.getItem('bb:reader') || '{}');
+      const d = document.documentElement;
+      if (s.theme) d.dataset.theme = s.theme;
+      if (s.size != null) d.style.setProperty('--rs', s.size);
+      if (s.spacing) d.dataset.spacing = s.spacing;
+    } catch (e) {}
+  </script>
+  <script type="module" src="assets/js/reader.js"></script>
+</head>
+<body class="reader">
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <symbol id="i-mark" viewBox="0 0 24 24"><path fill="currentColor" d="M12 1.5Q13 11 22.5 12Q13 13 12 22.5Q11 13 1.5 12Q11 11 12 1.5Z"/></symbol>
+  </svg>
+  <a class="skip" href="#chapter">Skip to the text</a>
+
+  <header class="rbar" data-rbar>
+    <a class="rbar__home" href="index.html" aria-label="Bharat Brahmee home">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
+      <svg class="rbar__mark" aria-hidden="true"><use href="#i-mark"/></svg>
+      <span class="rbar__brand">Bharat Brahmee</span>
+    </a>
+    <p class="rbar__title" aria-hidden="true" data-rbar-title></p>
+    <div class="rbar__tools">
+      <button class="rbar__btn" type="button" popovertarget="settings" aria-label="Text settings">
+        <span class="rbar__aa" aria-hidden="true">Aa</span>
+      </button>
+      <button class="rbar__btn rbar__btn--wide" type="button" data-open-toc aria-haspopup="dialog">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h10"/></svg>
+        <span>Contents</span>
+      </button>
+    </div>
+    <div class="rbar__progress" aria-hidden="true"><span data-progress></span></div>
+  </header>
+
+  <div class="settings" id="settings" popover>
+    <h2 class="settings__h">Text settings</h2>
+    <div class="settings__row">
+      <span id="lbl-size">Text size</span>
+      <div class="stepper" role="group" aria-labelledby="lbl-size">
+        <button type="button" data-size="-1" aria-label="Smaller text">A</button>
+        <output data-size-out>100%</output>
+        <button type="button" data-size="1" aria-label="Larger text">A</button>
+      </div>
+    </div>
+    <div class="settings__row">
+      <span id="lbl-spacing">Line spacing</span>
+      <div class="seg" role="radiogroup" aria-labelledby="lbl-spacing">
+        <button type="button" role="radio" data-spacing="normal">Normal</button>
+        <button type="button" role="radio" data-spacing="relaxed">Relaxed</button>
+      </div>
+    </div>
+    <div class="settings__row settings__row--col">
+      <span id="lbl-theme">Page colour</span>
+      <div class="themes" role="radiogroup" aria-labelledby="lbl-theme">
+        <button type="button" role="radio" data-theme-btn="night"><i></i>Night</button>
+        <button type="button" role="radio" data-theme-btn="dusk"><i></i>Dusk</button>
+        <button type="button" role="radio" data-theme-btn="paper"><i></i>Paper</button>
+      </div>
+    </div>
+  </div>
+
+  <main class="page" id="main">
+    <article class="chapter" id="chapter" tabindex="-1" aria-live="polite" data-chapter></article>
+  </main>
+
+  <dialog class="drawer" data-toc aria-labelledby="toc-title">
+    <div class="drawer__head">
+      <h2 id="toc-title">Contents</h2>
+      <button class="rbar__btn" type="button" data-close-toc aria-label="Close contents">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+    <p class="drawer__meta" data-toc-meta></p>
+    <ol class="drawer__list" data-toc-list></ol>
+    <div class="drawer__foot">
+      <a class="btn btn--accent" data-store target="_blank" rel="noopener" href="https://www.manickambooks.com">Buy the print edition<span class="visually-hidden"> (opens in a new tab)</span></a>
+    </div>
+  </dialog>
+
+  <div class="toast" role="status" data-toast></div>
+</body>
+</html>

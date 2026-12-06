@@ -1,0 +1,345 @@
+/*
+  The hero book: a real-time Three.js hardcover in maroon leather with
+  metallic gold foil. setProgress(0..1) drives the scroll choreography:
+  turn to face the reader → cover swings open → front pages flip →
+  lands open at Chapter One.
+*/
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { drawStar } from './star.js';
+import {
+  coverCanvas, spineCanvas, backCanvas, endpaperCanvas,
+  chapterPageCanvas, textPageCanvas, edgeCanvas,
+} from './covers.js';
+
+const W = 3, H = 4.4, P = 0.52, C = 0.075, OVER = 0.07;
+const PW = W - OVER - 0.03, PH = H - OVER * 2;
+
+const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
+const lerp = (a, b, t) => a + (b - a) * t;
+const ss = (a, b, v) => { const t = clamp((v - a) / (b - a)); return t * t * (3 - 2 * t); };
+const easeIO = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+const easeOut = (t) => 1 - Math.pow(1 - t, 3);
+
+export function createBook(canvas, { site, chapter, coverImg = null, reduce = false }) {
+  const BG = 0x0a0909;
+  const SAFFRON = new THREE.Color('#F26B2C'); // converted to linear by three's colour management
+  const narrowStart = canvas.clientWidth / Math.max(1, canvas.clientHeight) < 0.95;
+
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.05;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(BG);
+  scene.fog = new THREE.Fog(BG, 16, 40);
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+  scene.environmentIntensity = 0.42;
+
+  const camera = new THREE.PerspectiveCamera(30, 1, 0.1, 100);
+  camera.position.set(0, 2.4, 16);
+  camera.lookAt(0, 0.2, 0);
+
+  // lights
+  const key = new THREE.DirectionalLight(0xffe0c4, 2.0);
+  key.position.set(-5, 8, 8);
+  key.castShadow = true;
+  key.shadow.mapSize.set(2048, 2048);
+  key.shadow.camera.left = -12; key.shadow.camera.right = 12;
+  key.shadow.camera.top = 12; key.shadow.camera.bottom = -12;
+  key.shadow.camera.near = 1; key.shadow.camera.far = 40;
+  key.shadow.bias = -0.0005;
+  scene.add(key);
+  const rim = new THREE.DirectionalLight(0xff8a4a, 1.6);
+  rim.position.set(6, 3, -6);
+  scene.add(rim);
+  scene.add(new THREE.HemisphereLight(0xfff1e6, 0x120808, 0.35));
+  const ember = new THREE.PointLight(0xff5a1a, 40, 11, 1.8);
+  ember.position.set(narrowStart ? 0 : 3, -3.8, -5.5);
+  scene.add(ember);
+
+  /* ---------- voxel field lit by the cover's four-point star ---------- */
+  const FLOOR = -5.2;
+  const CELL = 0.62;
+  const COLS = narrowStart ? 34 : 58;
+  const ROWS = narrowStart ? 34 : 40;
+  const x0 = -((COLS - 1) * CELL) / 2;
+  const z0 = 3 - (ROWS - 1) * CELL;
+
+  // rasterise the star into a cell mask
+  const MASK = 22;
+  const KX = narrowStart ? 0 : 5; // star column offset from centre
+  const maskCanvas = document.createElement('canvas');
+  maskCanvas.width = maskCanvas.height = MASK * 4;
+  const mctx = maskCanvas.getContext('2d');
+  mctx.fillStyle = '#000';
+  mctx.fillRect(0, 0, MASK * 4, MASK * 4);
+  drawStar(mctx, { x: MASK * 2, y: MASK * 2, r: MASK * 2 - 2, color: '#fff', waist: 0.3 });
+  const mdata = mctx.getImageData(0, 0, MASK * 4, MASK * 4).data;
+  const lit = (c, r) => {
+    const mc = c - Math.round(COLS / 2 - MASK / 2) - KX;
+    const mr = r - Math.round(ROWS * 0.58 - MASK / 2);
+    if (mc < 0 || mr < 0 || mc >= MASK || mr >= MASK) return false;
+    let sum = 0;
+    for (let y = 0; y < 4; y++) for (let x = 0; x < 4; x++) sum += mdata[((mr * 4 + y) * MASK * 4 + (mc * 4 + x)) * 4];
+    return sum / 16 > 70;
+  };
+
+  const cells = [], glowCells = [];
+  for (let r = 0; r < ROWS; r++)
+    for (let c = 0; c < COLS; c++) {
+      const cell = { x: x0 + c * CELL, z: z0 + r * CELL, seed: Math.sin(c * 12.9898 + r * 78.233) * 43758.5453 % 1 };
+      (lit(c, r) ? glowCells : cells).push(cell);
+    }
+  const cx = KX * CELL, cz = z0 + ROWS * 0.58 * CELL;
+  glowCells.forEach((g) => (g.d = Math.hypot(g.x - cx, g.z - cz)));
+  const maxD = Math.max(1, ...glowCells.map((g) => g.d));
+
+  const cube = new THREE.BoxGeometry(CELL * 0.9, 1, CELL * 0.9);
+  cube.translate(0, 0.5, 0);
+  const darkMat = new THREE.MeshStandardMaterial({ color: 0x141111, roughness: 0.72, metalness: 0.05, envMapIntensity: 0.25 });
+  const field = new THREE.InstancedMesh(cube, darkMat, cells.length);
+  field.receiveShadow = true;
+  scene.add(field);
+  const glowMat = new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false });
+  const glow = new THREE.InstancedMesh(cube, glowMat, Math.max(1, glowCells.length));
+  glow.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(Math.max(1, glowCells.length) * 3), 3);
+  scene.add(glow);
+
+  const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), pos = new THREE.Vector3(), scl = new THREE.Vector3(1, 1, 1);
+  const col = new THREE.Color();
+  const heightAt = (x, z, t, sd) => 0.3 + 0.22 * Math.sin(x * 0.34 + t * 0.55) * Math.cos(z * 0.29 - t * 0.42) + 0.12 * Math.abs(sd);
+  const GK = narrowStart ? 0.62 : 1; // calmer glow on phones, where it sits behind the CTA
+  function updateField(t, glowBoost) {
+    const ts = reduce ? 0 : t / 1000;
+    cells.forEach((cl, i) => {
+      scl.y = heightAt(cl.x, cl.z, ts, cl.seed);
+      pos.set(cl.x, FLOOR, cl.z);
+      field.setMatrixAt(i, m4.compose(pos, q, scl));
+    });
+    field.instanceMatrix.needsUpdate = true;
+    const reveal = reduce ? 1 : clamp((t - 300) / 2600);
+    glowCells.forEach((g, i) => {
+      scl.y = heightAt(g.x, g.z, ts, g.seed) + 0.18;
+      pos.set(g.x, FLOOR, g.z);
+      glow.setMatrixAt(i, m4.compose(pos, q, scl));
+      const on = ss(g.d / maxD - 0.08, g.d / maxD + 0.04, reveal * 1.1);
+      const pulse = 0.78 + 0.22 * Math.sin(ts * 1.6 - g.d * 0.9);
+      col.copy(SAFFRON).multiplyScalar(GK * (1.05 + glowBoost * 0.2) * on * pulse + 0.03);
+      glow.setColorAt(i, col);
+    });
+    glow.instanceMatrix.needsUpdate = true;
+    glow.instanceColor.needsUpdate = true;
+    ember.intensity = 40 * (0.5 + 0.5 * reveal) * (1 + glowBoost * 0.6);
+    halo.material.opacity = GK * (0.85 + glowBoost * 0.3) * reveal * (0.9 + 0.1 * Math.sin(ts * 1.6));
+  }
+
+  // soft glow: the same star, blurred, laid over the field with additive blending
+  const haloCanvas = document.createElement('canvas');
+  haloCanvas.width = haloCanvas.height = 512;
+  const hctx = haloCanvas.getContext('2d');
+  hctx.filter = 'blur(14px)';
+  drawStar(hctx, { x: 256, y: 256, r: 196, color: '#F26B2C', waist: 0.42 });
+  hctx.filter = 'none';
+  const wash = hctx.createRadialGradient(256, 256, 20, 256, 256, 256);
+  wash.addColorStop(0, 'rgba(242,107,44,0.35)');
+  wash.addColorStop(1, 'rgba(242,107,44,0)');
+  hctx.fillStyle = wash;
+  hctx.fillRect(0, 0, 512, 512);
+  const haloTex = new THREE.CanvasTexture(haloCanvas);
+  haloTex.colorSpace = THREE.SRGBColorSpace;
+  const haloSize = MASK * CELL * (512 / 384);
+  const halo = new THREE.Mesh(
+    new THREE.PlaneGeometry(haloSize, haloSize),
+    new THREE.MeshBasicMaterial({ map: haloTex, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false, opacity: 0 }),
+  );
+  halo.rotation.x = -Math.PI / 2;
+  // mask cell (c, r) sits at x0 + c*CELL; centre the halo on the mask
+  halo.position.set(
+    x0 + (Math.round(COLS / 2 - MASK / 2) + KX + MASK / 2 - 0.5) * CELL,
+    FLOOR + 0.75,
+    z0 + (Math.round(ROWS * 0.58 - MASK / 2) + MASK / 2 - 0.5) * CELL,
+  );
+  scene.add(halo);
+
+  // textures
+  const aniso = renderer.capabilities.getMaxAnisotropy();
+  const tex = (cnv, srgb = true) => {
+    const t = new THREE.CanvasTexture(cnv);
+    if (srgb) t.colorSpace = THREE.SRGBColorSpace;
+    t.anisotropy = aniso;
+    return t;
+  };
+
+  const foilMat = (fn) => new THREE.MeshStandardMaterial({
+    map: tex(fn('color')),
+    metalnessMap: tex(fn('metal'), false),
+    roughnessMap: tex(fn('rough'), false),
+    bumpMap: tex(fn('metal'), false),
+    bumpScale: 1.2,
+    metalness: 1,
+    roughness: 1,
+  });
+
+  const leather = new THREE.MeshStandardMaterial({ color: 0x0b2f23, roughness: 0.7 });
+  const coverMat = foilMat((m) => coverCanvas(site, m, coverImg));
+  const spineMat = foilMat((m) => spineCanvas(site, m));
+  const backMat = new THREE.MeshStandardMaterial({ map: tex(backCanvas()), roughness: 0.75 });
+  const endMat = new THREE.MeshStandardMaterial({ map: tex(endpaperCanvas()), roughness: 0.85 });
+  const pageMat = (cnv) => new THREE.MeshStandardMaterial({ map: tex(cnv), roughness: 0.95 });
+  const plain = new THREE.MeshStandardMaterial({ color: 0xf3e8d2, roughness: 0.95 });
+  const edgeV = new THREE.MeshStandardMaterial({ map: tex(edgeCanvas('v')), roughness: 0.95 });
+  const edgeH = new THREE.MeshStandardMaterial({ map: tex(edgeCanvas('h')), roughness: 0.95 });
+
+  const shadowy = (m) => { m.castShadow = true; m.receiveShadow = true; return m; };
+
+  // geometry. BoxGeometry material order: +x, -x, +y, -y, +z, -z
+  const book = new THREE.Group();
+  const inner = new THREE.Group();
+  book.add(inner);
+  scene.add(book);
+
+  const back = shadowy(new THREE.Mesh(new THREE.BoxGeometry(W, H, C), [leather, leather, leather, leather, leather, backMat]));
+  back.position.z = -P / 2 - C / 2;
+  inner.add(back);
+
+  const block = shadowy(new THREE.Mesh(
+    new THREE.BoxGeometry(PW, PH, P),
+    [edgeV, plain, edgeH, edgeH, pageMat(chapterPageCanvas(chapter)), plain],
+  ));
+  block.position.x = -W / 2 + 0.03 + PW / 2;
+  inner.add(block);
+
+  const spine = shadowy(new THREE.Mesh(new THREE.BoxGeometry(C, H, P + 2 * C), [leather, spineMat, leather, leather, leather, leather]));
+  spine.position.x = -W / 2 - C / 2;
+  inner.add(spine);
+
+  const coverPivot = new THREE.Group();
+  coverPivot.position.set(-W / 2, 0, P / 2 + C / 2);
+  const cover = shadowy(new THREE.Mesh(new THREE.BoxGeometry(W, H, C), [leather, leather, leather, leather, coverMat, endMat]));
+  cover.position.x = W / 2;
+  coverPivot.add(cover);
+  inner.add(coverPivot);
+
+  const pageFaces = [
+    [textPageCanvas('halftitle', site), textPageCanvas('back-blank', site)],
+    [textPageCanvas('dedication', site), textPageCanvas('back-blank', site)],
+    [textPageCanvas('epigraph', site), textPageCanvas('back-frontis', site)],
+  ];
+  const pages = pageFaces.map(([front, backFace], k) => {
+    const pivot = new THREE.Group();
+    pivot.position.set(-W / 2 + 0.03, 0, 0);
+    const m = shadowy(new THREE.Mesh(new THREE.BoxGeometry(PW, PH, 0.006), [plain, plain, plain, plain, pageMat(front), pageMat(backFace)]));
+    m.position.x = PW / 2;
+    pivot.add(m);
+    pivot.visible = false;
+    inner.add(pivot);
+    return pivot;
+  });
+
+  // layout
+  const L = {};
+  function layout() {
+    const w = canvas.clientWidth || 1, h = canvas.clientHeight || 1;
+    renderer.setSize(w, h, false);
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+    const visH = 2 * camera.position.z * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+    const visW = visH * camera.aspect;
+    const narrow = camera.aspect < 0.95;
+    L.closedScale = narrow ? Math.min((visH * 0.26) / H, (visW * 0.46) / W) : Math.min((visH * 0.56) / H, (visW * 0.26) / W);
+    L.closedX = narrow ? 0 : visW * 0.26;
+    L.closedY = narrow ? visH * 0.255 : visH * 0.1;
+    L.openScale = Math.min((visW * 0.86) / (2 * W + 0.4), (visH * 0.66) / H);
+    L.openY = visH * (narrow ? 0.06 : 0.02);
+  }
+  layout();
+
+  // state
+  let target = 0, cur = 0;
+  let hover = 0, hoverT = 0;
+  const ptr = { x: 0, y: 0, tx: 0, ty: 0 };
+  const t0 = performance.now();
+
+  function pose(p, t) {
+    const intro = reduce ? 1 : easeOut(clamp((t - 150) / 1700));
+    const m = ss(0.02, 0.42, p);
+    const o = easeIO(ss(0.2, 0.64, p));
+
+    const scale = lerp(L.closedScale, L.openScale, m) * lerp(0.86, 1, intro);
+    book.scale.setScalar(scale);
+    const bob = reduce ? 0 : Math.sin(t / 1300) * 0.07 * (1 - m);
+    book.position.set(lerp(L.closedX, 0, m), lerp(L.closedY, L.openY, m) + bob - (1 - intro) * 0.8, 0);
+    book.rotation.set(
+      lerp(-0.05, -0.5, m) + ptr.y * 0.07,
+      lerp(0.48, 0, m) + ptr.x * 0.16 * (1 - 0.6 * m) + (1 - intro) * 0.9,
+      lerp(0.05, 0, m),
+    );
+
+    inner.position.x = (W / 2) * o;
+    coverPivot.rotation.y = -Math.PI * o - hoverT * 0.22 * (1 - o);
+
+    pages.forEach((pv, k) => {
+      const f = easeIO(ss(0.48 + k * 0.1, 0.7 + k * 0.1, p));
+      pv.visible = o > 0.52;
+      pv.rotation.y = -Math.PI * f;
+      const flat = P / 2 + 0.004 * (3 - k);
+      const flipped = P / 2 + C + 0.004 * (k + 1);
+      pv.position.z = lerp(flat, flipped, ss(0.3, 0.7, f));
+    });
+  }
+
+  // loop, only while visible
+  let visible = true, raf = 0;
+  const io = new IntersectionObserver(([e]) => {
+    visible = e.isIntersecting;
+    if (visible && !raf) raf = requestAnimationFrame(frame);
+  });
+  io.observe(canvas);
+
+  function frame(now) {
+    raf = 0;
+    const k = reduce ? 1 : 0.085;
+    cur += (target - cur) * k;
+    if (Math.abs(target - cur) < 0.0001) cur = target;
+    ptr.x += (ptr.tx - ptr.x) * 0.06;
+    ptr.y += (ptr.ty - ptr.y) * 0.06;
+    hoverT += (hover - hoverT) * 0.1;
+    pose(cur, now - t0);
+    updateField(now - t0, ss(0.6, 1, cur) * 0.5);
+    renderer.render(scene, camera);
+    if (visible) raf = requestAnimationFrame(frame);
+  }
+  raf = requestAnimationFrame(frame);
+
+  if (!reduce) {
+    window.addEventListener('pointermove', (e) => {
+      ptr.tx = (e.clientX / window.innerWidth) * 2 - 1;
+      ptr.ty = (e.clientY / window.innerHeight) * 2 - 1;
+    }, { passive: true });
+  }
+
+  const ro = new ResizeObserver(layout);
+  ro.observe(canvas);
+
+  // hit-test so the page can make the book itself clickable
+  const ray = new THREE.Raycaster();
+  const ndc = new THREE.Vector2();
+  function hits(clientX, clientY) {
+    const r = canvas.getBoundingClientRect();
+    ndc.set(((clientX - r.left) / r.width) * 2 - 1, -((clientY - r.top) / r.height) * 2 + 1);
+    ray.setFromCamera(ndc, camera);
+    return ray.intersectObject(book, true).length > 0;
+  }
+
+  return {
+    setProgress(p) { target = clamp(p); },
+    setHover(v) { hover = v ? 1 : 0; },
+    hits,
+  };
+}
