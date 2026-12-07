@@ -444,6 +444,35 @@ function openMail(data) {
   setStatus('', 'Your email app should now open with the message ready. Press Send there to deliver it.');
 }
 
+/* ---------- scroll reveals ---------- */
+// Each block rises gently into place as it comes into view, and blocks arriving together follow one another.
+// Once in, the reveal classes come off, so every element's own hover and transitions apply again.
+const REVEAL = [
+  '.about .label', '.about__statement', '.about__prose', '.about__expect > li',
+  '.contents .section-head > *', '.toc > li', '.toc-card',
+  '.journey__head > *',
+  '.words .wrap > .label', '.words__feature figcaption', '.words__list > li',
+  '.author__portrait', '.author__text > *',
+  '.publication__book', '.publication__text > *', '.stats > div', '.publication__details > div',
+  '.contact__intro > *', '.form',
+  '.footer__brahmi', '.footer__row > *',
+];
+if (!reduce && 'IntersectionObserver' in window) {
+  const items = $$(REVEAL.join(','));
+  const settle = (el) => { el.classList.remove('rv', 'is-in'); el.style.removeProperty('--rv-d'); };
+  const revealIO = new IntersectionObserver((entries) => {
+    entries.filter((e) => e.isIntersecting).forEach((e, k) => {
+      const el = e.target;
+      revealIO.unobserve(el);
+      const delay = Math.min(k, 7) * 85;
+      el.style.setProperty('--rv-d', `${delay}ms`);
+      el.classList.add('is-in');
+      setTimeout(() => settle(el), 1300 + delay);
+    });
+  }, { rootMargin: '0px 0px -6% 0px', threshold: 0.1 });
+  items.forEach((el) => { el.classList.add('rv'); revealIO.observe(el); });
+}
+
 /* ---------- scroll + resize loop ---------- */
 // Positions are measured once (and again whenever the page changes size), so each scroll frame
 // is only arithmetic and style writes: no layout reads, no forced reflow.

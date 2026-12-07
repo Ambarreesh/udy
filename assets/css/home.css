@@ -118,6 +118,7 @@
   translate: 0 calc(var(--fade, 0) * -40px);
 }
 .hero__copy[inert] { pointer-events: none; }
+.has-3d .hero__copy, .has-3d .hero__shade, .has-3d .hero__end { will-change: opacity, transform; }
 .hero__label { margin-bottom: 22px; }
 .hero__headline {
   font-size: clamp(2.5rem, min(6.6vw, 10.5vh), 7.25rem);
@@ -203,10 +204,12 @@
   padding: 28px 0;
   border-block: 1px solid var(--line);
   background: var(--bg);
-  -webkit-mask-image: linear-gradient(90deg, transparent, #000 8%, #000 92%, transparent);
-  mask-image: linear-gradient(90deg, transparent, #000 8%, #000 92%, transparent);
+  position: relative;
 }
-.marquee__track { display: flex; width: max-content; animation: marquee 60s linear infinite; }
+.marquee::before, .marquee::after { content: ""; position: absolute; top: 0; bottom: 0; z-index: 1; width: 8%; pointer-events: none; }
+.marquee::before { left: 0; background: linear-gradient(90deg, var(--bg), rgba(255, 252, 247, 0)); }
+.marquee::after { right: 0; background: linear-gradient(-90deg, var(--bg), rgba(255, 252, 247, 0)); }
+.marquee__track { display: flex; width: max-content; animation: marquee 60s linear infinite; will-change: transform; }
 .marquee__group { display: flex; align-items: center; }
 .marquee__item { display: flex; align-items: center; gap: 36px; padding-right: 36px; font-size: clamp(1.75rem, 3.4vw, 3rem); font-weight: 500; letter-spacing: -0.04em; color: var(--text-2); white-space: nowrap; }
 .marquee__item svg { width: 0.7em; height: 0.7em; color: var(--saffron); }
@@ -583,4 +586,15 @@
 .footer__row a { text-decoration: none; }
 .footer__row a { padding: 6px 0; }
 .footer__row a:hover { color: var(--saffron-hi); text-decoration: underline; }
-.footer__copy { width: 100%; padding-top: 24px; border-top: 1px solid var(--line); }
+.footer__copy { width: 100%; padding-top: 24px; border-top: 1px solid var(--line); display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 24px; }
+.footer__credit a { color: var(--saffron-hi); text-decoration: underline; text-underline-offset: 3px; }
+.footer__credit a:hover { color: var(--text); }
+
+/* ---------- scroll reveals (classes added by home.js; skipped with reduced motion) ---------- */
+:root .rv { opacity: 0; transform: translate3d(0, 36px, 0); }
+:root .rv.is-in {
+  opacity: 1;
+  transform: none;
+  transition: opacity 0.9s var(--ease), transform 1.15s var(--ease);
+  transition-delay: var(--rv-d, 0ms);
+}

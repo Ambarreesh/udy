@@ -33,12 +33,16 @@ export function createBook(canvas, { site, chapter, coverImg = null, reduce = fa
 
   // 'default' power: asking for the discrete GPU makes some laptops switch GPUs and flash the screen
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'default' });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, low ? 1.5 : 2));
+  // Sharp, but within a budget: a full-screen canvas on a large Retina display is over 5 million pixels a frame,
+  // which is what makes Safari stutter. Phones keep up to 2x, so the book's text stays crisp.
+  let dprCap = Math.min(window.devicePixelRatio || 1, 2);
+  const BUDGET = low ? 2.4e6 : 4.2e6;
+  const pixelRatioFor = (w, h) => Math.max(1, Math.min(dprCap, Math.sqrt(BUDGET / Math.max(1, w * h))));
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.NeutralToneMapping; // keeps whites white, unlike ACES
   renderer.toneMappingExposure = 1.0;
   renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.shadowMap.type = low ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
 
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(BG);
@@ -192,17 +196,8 @@ export function createBook(canvas, { site, chapter, coverImg = null, reduce = fa
 
   // textures
   const aniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
-  // a phone shows the pages a few hundred pixels wide: half-size textures look the same and use a quarter of the memory
-  const shrink = (cnv) => {
-    if (!coarse || cnv.width < 512) return cnv;
-    const c = document.createElement('canvas');
-    c.width = Math.round(cnv.width / 2);
-    c.height = Math.round(cnv.height / 2);
-    c.getContext('2d').drawImage(cnv, 0, 0, c.width, c.height);
-    return c;
-  };
   const tex = (cnv, srgb = true) => {
-    const t = new THREE.CanvasTexture(shrink(cnv));
+    const t = new THREE.CanvasTexture(cnv);
     if (srgb) t.colorSpace = THREE.SRGBColorSpace;
     t.anisotropy = aniso;
     return t;
@@ -286,6 +281,7 @@ export function createBook(canvas, { site, chapter, coverImg = null, reduce = fa
   const L = {};
   function layout() {
     const w = canvas.clientWidth || 1, h = canvas.clientHeight || 1;
+    renderer.setPixelRatio(pixelRatioFor(w, h));
     renderer.setSize(w, h, false);
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
@@ -295,8 +291,15 @@ export function createBook(canvas, { site, chapter, coverImg = null, reduce = fa
     L.closedScale = narrow ? Math.min((visH * 0.26) / H, (visW * 0.46) / W) : Math.min((visH * 0.56) / H, (visW * 0.26) / W);
     L.closedX = narrow ? 0 : visW * 0.26;
     L.closedY = narrow ? visH * 0.255 : visH * 0.1;
-    L.openScale = Math.min((visW * 0.86) / (2 * W + 0.4), (visH * 0.66) / H);
-    L.openY = visH * (narrow ? 0.06 : 0.02);
+    if (narrow) {
+      // a phone is too narrow for both pages at a readable size: fill the screen with the right-hand page
+      L.openScale = Math.min((visW * 0.9) / W, (visH * 0.58) / H);
+      L.openShift = -(W / 2) * L.openScale;
+    } else {
+      L.openScale = Math.min((visW * 0.86) / (2 * W + 0.4), (visH * 0.66) / H);
+      L.openShift = 0;
+    }
+    L.openY = visH * (narrow ? 0.07 : 0.02);
   }
   layout();
 
@@ -314,7 +317,7 @@ export function createBook(canvas, { site, chapter, coverImg = null, reduce = fa
     const scale = lerp(L.closedScale, L.openScale, m) * lerp(0.86, 1, intro);
     book.scale.setScalar(scale);
     const bob = reduce ? 0 : Math.sin(t / 1300) * 0.07 * (1 - m);
-    book.position.set(lerp(L.closedX, 0, m), lerp(L.closedY, L.openY, m) + bob - (1 - intro) * 0.8, 0);
+    book.position.set(lerp(L.closedX, 0, m) + L.openShift * o, lerp(L.closedY, L.openY, m) + bob - (1 - intro) * 0.8, 0);
     book.rotation.set(
       lerp(-0.05, -0.5, m) + ptr.y * 0.07,
       lerp(0.48, 0, m) + ptr.x * 0.16 * (1 - 0.6 * m) + (1 - intro) * 0.9,
@@ -374,9 +377,9 @@ export function createBook(canvas, { site, chapter, coverImg = null, reduce = fa
     renderer.render(scene, camera);
     // on a machine that cannot keep up, draw fewer pixels rather than drop frames
     if (now - t0 > 2500) {
-      slow = dt > 26 ? slow + 1 : Math.max(0, slow - 1);
-      if (slow > 40 && renderer.getPixelRatio() > 1) {
-        renderer.setPixelRatio(Math.max(1, renderer.getPixelRatio() - 0.5));
+      slow = dt > 22 ? slow + 1 : Math.max(0, slow - 0.25);
+      if (slow > 12 && renderer.getPixelRatio() > 1) {
+        dprCap = Math.max(1, renderer.getPixelRatio() - 0.25);
         layout();
         slow = 0;
       }
