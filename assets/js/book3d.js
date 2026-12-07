@@ -22,31 +22,33 @@ const easeIO = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2
 const easeOut = (t) => 1 - Math.pow(1 - t, 3);
 
 export function createBook(canvas, { site, chapter, coverImg = null, reduce = false }) {
-  const BG = 0x0a0909;
-  const SAFFRON = new THREE.Color('#F26B2C'); // converted to linear by three's colour management
+  // a light scene: pale blocks on a near-white floor, the star laid in saffron
+  const BG = 0xfffcf7;
+  const SAFFRON = new THREE.Color('#E0601F'); // converted to linear by three's colour management
+  const STONE = new THREE.Color('#EDE6DA');
   const narrowStart = canvas.clientWidth / Math.max(1, canvas.clientHeight) < 0.95;
 
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   renderer.outputColorSpace = THREE.SRGBColorSpace;
-  renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.05;
+  renderer.toneMapping = THREE.NeutralToneMapping; // keeps whites white, unlike ACES
+  renderer.toneMappingExposure = 1.0;
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(BG);
-  scene.fog = new THREE.Fog(BG, 16, 40);
+  scene.fog = new THREE.Fog(BG, 17, 42);
   const pmrem = new THREE.PMREMGenerator(renderer);
   scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-  scene.environmentIntensity = 0.42;
+  scene.environmentIntensity = 0.6;
 
   const camera = new THREE.PerspectiveCamera(30, 1, 0.1, 100);
   camera.position.set(0, 2.4, 16);
   camera.lookAt(0, 0.2, 0);
 
   // lights
-  const key = new THREE.DirectionalLight(0xffe0c4, 2.0);
+  const key = new THREE.DirectionalLight(0xfff4e8, 2.2);
   key.position.set(-5, 8, 8);
   key.castShadow = true;
   key.shadow.mapSize.set(2048, 2048);
@@ -55,11 +57,11 @@ export function createBook(canvas, { site, chapter, coverImg = null, reduce = fa
   key.shadow.camera.near = 1; key.shadow.camera.far = 40;
   key.shadow.bias = -0.0005;
   scene.add(key);
-  const rim = new THREE.DirectionalLight(0xff8a4a, 1.6);
+  const rim = new THREE.DirectionalLight(0xffc9a0, 0.9);
   rim.position.set(6, 3, -6);
   scene.add(rim);
-  scene.add(new THREE.HemisphereLight(0xfff1e6, 0x120808, 0.35));
-  const ember = new THREE.PointLight(0xff5a1a, 40, 11, 1.8);
+  scene.add(new THREE.HemisphereLight(0xffffff, 0xd8cdbd, 1.1));
+  const ember = new THREE.PointLight(0xff7a33, 14, 9, 1.8);
   ember.position.set(narrowStart ? 0 : 3, -3.8, -5.5);
   scene.add(ember);
 
@@ -102,12 +104,13 @@ export function createBook(canvas, { site, chapter, coverImg = null, reduce = fa
 
   const cube = new THREE.BoxGeometry(CELL * 0.9, 1, CELL * 0.9);
   cube.translate(0, 0.5, 0);
-  const darkMat = new THREE.MeshStandardMaterial({ color: 0x141111, roughness: 0.72, metalness: 0.05, envMapIntensity: 0.25 });
-  const field = new THREE.InstancedMesh(cube, darkMat, cells.length);
+  const stoneMat = new THREE.MeshStandardMaterial({ color: STONE, roughness: 0.9, metalness: 0, envMapIntensity: 0.5 });
+  const field = new THREE.InstancedMesh(cube, stoneMat, cells.length);
   field.receiveShadow = true;
   scene.add(field);
-  const glowMat = new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false });
+  const glowMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.6, metalness: 0, envMapIntensity: 0.5 });
   const glow = new THREE.InstancedMesh(cube, glowMat, Math.max(1, glowCells.length));
+  glow.receiveShadow = true;
   glow.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(Math.max(1, glowCells.length) * 3), 3);
   scene.add(glow);
 
@@ -130,13 +133,14 @@ export function createBook(canvas, { site, chapter, coverImg = null, reduce = fa
       glow.setMatrixAt(i, m4.compose(pos, q, scl));
       const on = ss(g.d / maxD - 0.08, g.d / maxD + 0.04, reveal * 1.1);
       const pulse = 0.78 + 0.22 * Math.sin(ts * 1.6 - g.d * 0.9);
-      col.copy(SAFFRON).multiplyScalar(GK * (1.05 + glowBoost * 0.2) * on * pulse + 0.03);
+      // the star's blocks turn from stone to saffron as it is revealed
+      col.copy(STONE).lerp(SAFFRON, clamp(on * (0.82 + 0.18 * pulse) * (GK + 0.25) * (1 + glowBoost * 0.1)));
       glow.setColorAt(i, col);
     });
     glow.instanceMatrix.needsUpdate = true;
     glow.instanceColor.needsUpdate = true;
-    ember.intensity = 40 * (0.5 + 0.5 * reveal) * (1 + glowBoost * 0.6);
-    halo.material.opacity = GK * (0.85 + glowBoost * 0.3) * reveal * (0.9 + 0.1 * Math.sin(ts * 1.6));
+    ember.intensity = 14 * (0.5 + 0.5 * reveal) * (1 + glowBoost * 0.6);
+    halo.material.opacity = 0.35 * GK * (0.85 + glowBoost * 0.3) * reveal * (0.9 + 0.1 * Math.sin(ts * 1.6));
   }
 
   // soft glow: the same star, blurred, laid over the field with additive blending
@@ -156,7 +160,7 @@ export function createBook(canvas, { site, chapter, coverImg = null, reduce = fa
   const haloSize = MASK * CELL * (512 / 384);
   const halo = new THREE.Mesh(
     new THREE.PlaneGeometry(haloSize, haloSize),
-    new THREE.MeshBasicMaterial({ map: haloTex, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false, opacity: 0 }),
+    new THREE.MeshBasicMaterial({ map: haloTex, transparent: true, depthWrite: false, toneMapped: false, opacity: 0 }),
   );
   halo.rotation.x = -Math.PI / 2;
   // mask cell (c, r) sits at x0 + c*CELL; centre the halo on the mask

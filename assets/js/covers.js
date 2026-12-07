@@ -324,6 +324,12 @@ export function chapterPageCanvas(chapter) {
       x.font = `italic 400 34px ${F.text}`;
       for (const ln of b.verse) { if (!fits()) break; x.fillText(ln, cx, y); y += 54; }
       y += 26;
+    } else if (b.meaning) {
+      x.textAlign = 'center';
+      x.fillStyle = PAL.inkSoft;
+      x.font = `400 29px ${F.text}`;
+      for (const ln of b.meaning) { if (!fits()) break; x.fillText(ln, cx, y); y += 46; }
+      y += 22;
     } else if (b.h) {
       y += 12;
       x.textAlign = 'left';

@@ -1,5 +1,5 @@
 import {
-  site, chapters, motifs, journey, words, publication, author,
+  site, chapters, tocChapters, motifs, journey, words, publication, author,
   chapterById, readMinutes, chapterLabel,
 } from './content.js';
 import { coverCanvas } from './covers.js';
@@ -183,23 +183,26 @@ function updateHero() {
 /* ---------- contents: list + live preview card ---------- */
 const toc = $('[data-toc]');
 const done = (() => { try { return JSON.parse(localStorage.getItem('bb:done') || '[]'); } catch { return []; } })();
-toc.innerHTML = chapters.map((c, i) => `
+toc.innerHTML = tocChapters.map((c, i) => `
   <li data-i="${i}">
     <a href="read.html?c=${c.id}">
       <span class="toc__num" aria-hidden="true">${c.number ? String(c.number).padStart(2, '0') : '—'}</span>
       <span class="toc__title">${esc(c.title)}</span>
-      <span class="toc__time">${readMinutes(c)} MIN${done.includes(c.id) ? '<span class="toc__state">READ</span>' : saved?.id === c.id ? '<span class="toc__state">IN PROGRESS</span>' : ''}</span>
+      <span class="toc__time">${readMinutes(c)} min${done.includes(c.id) ? '<span class="toc__state">Read</span>' : saved?.id === c.id ? '<span class="toc__state">Reading</span>' : ''}</span>
       <span class="toc__summary">${esc(chapterLabel(c))}: ${esc(c.summary)}</span>
     </a>
   </li>`).join('');
 
 const tocItems = $$('li', toc);
 const tocCard = $('[data-toc-card]');
+const tocPlate = $('.toc-card__plate', tocCard);
+const tocPhoto = Object.assign(document.createElement('img'), { className: 'toc-card__photo', decoding: 'async', alt: '' });
+tocPlate.prepend(tocPhoto);
 let tocActive = -1;
 function setActive(i) {
   if (i === tocActive) return;
   tocActive = i;
-  const c = chapters[i];
+  const c = tocChapters[i];
   tocItems.forEach((li, k) => li.classList.toggle('is-active', k === i));
   const li = tocItems[i];
   toc.style.setProperty('--mk-y', `${li.offsetTop + 10}px`);
@@ -210,6 +213,16 @@ function setActive(i) {
   $('[data-toc-meta]').textContent = c.number ? `${chapterLabel(c)}, ${c.theme}` : chapterLabel(c);
   $('[data-toc-title]').textContent = c.title;
   $('[data-toc-summary]').textContent = c.summary;
+  // the chapter's first photograph, if it has one
+  const b = c.body.find((x) => x.img || x.row);
+  const ph = b && (b.img || b.row[0]);
+  tocPlate.classList.toggle('has-photo', !!ph);
+  tocPhoto.classList.toggle('is-on', false);
+  if (ph) {
+    tocPhoto.onload = () => tocPhoto.classList.add('is-on');
+    tocPhoto.src = ph.src;
+    if (tocPhoto.complete) tocPhoto.classList.add('is-on');
+  }
 }
 toc.addEventListener('pointerover', (e) => { const li = e.target.closest('li'); if (li) setActive(+li.dataset.i); });
 toc.addEventListener('focusin', (e) => { const li = e.target.closest('li'); if (li) setActive(+li.dataset.i); });
@@ -220,16 +233,16 @@ window.addEventListener('load', () => { const i = tocActive; tocActive = -1; set
 const track = $('[data-journey]');
 track.innerHTML = journey.map((j, i) => `
   <li class="journey__item">
-    <div class="plate" data-tone="${j.tone}" aria-hidden="true"><span class="plate__day">${esc(j.abbr)}</span></div>
+    <div class="plate plate--photo"><img src="${j.img.src}" alt="${esc(j.img.alt)}" width="${j.img.w}" height="${j.img.h}" loading="lazy" decoding="async"><span class="plate__day" aria-hidden="true">${esc(j.era)}</span></div>
     <div class="journey__meta"><span class="journey__step">${String(i + 1).padStart(2, '0')} / ${String(journey.length).padStart(2, '0')}</span><span class="label label--plain">${esc(j.era)}</span></div>
-    <h3>${esc(j.title)}</h3>
+    <h3><a href="read.html?c=${j.chapter}">${esc(j.title)}</a></h3>
     <p>${esc(j.text)}</p>
   </li>`).join('') + `
   <li class="journey__item journey__item--cta">
-    <p class="label label--plain">Chapter 5</p>
+    <p class="label label--plain">Chapters 7 to 13</p>
     <h3>Seven Days of Worship</h3>
-    <p>Each day, its prayer, and the Upanishad teaching Aham Brahmasmi.</p>
-    <a class="btn btn--dark" href="read.html?c=seven-days">Read the chapter <svg class="arrow" aria-hidden="true"><use href="#i-arrow"/></svg></a>
+    <p>Each day has its deity, a mantra in Sanskrit and Tamil, and what the mantra means.</p>
+    <a class="btn btn--dark" href="read.html?c=monday">Start with Monday <svg class="arrow" aria-hidden="true"><use href="#i-arrow"/></svg></a>
   </li>`;
 
 const jSec = $('.journey');
@@ -263,7 +276,12 @@ function updateJourney() {
 const quote = $('[data-reveal-words]');
 quote.innerHTML = words.feature.split(' ').map((w) => `<span class="w">${esc(w)}</span>`).join(' ');
 const wordEls = $$('.w', quote);
-$('[data-feature-link]').href = `read.html?c=${words.featureFrom}`;
+{
+  const fc = chapterById(words.featureFrom);
+  const fl = $('[data-feature-link]');
+  fl.href = `read.html?c=${fc.id}`;
+  fl.textContent = `${chapterLabel(fc)}: ${fc.title}`;
+}
 $('[data-words]').innerHTML = words.more.map((q) => {
   const c = chapterById(q.from);
   return `<li><q>${esc(q.text)}</q><a class="link" href="read.html?c=${c.id}">${esc(chapterLabel(c))}: ${esc(c.title)}</a></li>`;
@@ -284,6 +302,11 @@ function updateWords() {
 /* ---------- author ---------- */
 $('[data-author-bio]').innerHTML = author.bio.map((p) => `<p>${esc(p)}</p>`).join('');
 $('[data-interests]').innerHTML = author.interests.map((i) => `<li>${esc(i)}</li>`).join('');
+if (author.portrait) {
+  const p = author.portrait;
+  $('[data-portrait]').innerHTML = `<img src="${p.src}" alt="${esc(p.alt)}" width="${p.w}" height="${p.h}" loading="lazy" decoding="async">`;
+}
+$$('[data-chapter-count]').forEach((el) => (el.textContent = tocChapters.length));
 
 /* ---------- publication ---------- */
 $('[data-publication]').innerHTML = publication.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join('');
@@ -306,7 +329,10 @@ $('[data-share]').addEventListener('click', async (e) => {
 });
 
 /* ---------- social + contact ---------- */
-$('[data-social]').innerHTML = site.social.map((s) => `<li><a class="link" href="${s.href}" rel="noopener">${esc(s.label)}</a></li>`).join('');
+// only links that go somewhere: placeholder '#' links stay hidden until real ones are added
+const social = site.social.filter((s) => s.href && s.href !== '#');
+$('[data-social]').innerHTML = social.map((s) => `<li><a class="link" href="${s.href}" target="_blank" rel="noopener">${esc(s.label)}<span class="visually-hidden"> (opens in a new tab)</span></a></li>`).join('');
+$('[data-social]').hidden = !social.length;
 
 const form = $('[data-contact]');
 const status = $('[data-form-status]');
@@ -330,28 +356,70 @@ form.addEventListener('submit', async (e) => {
   const ok = fields.map(check).every(Boolean);
   if (!ok) { fields.find((f) => f.getAttribute('aria-invalid') === 'true')?.focus(); status.textContent = ''; return; }
   const data = Object.fromEntries(new FormData(form));
+  if (data._honey) return; // a bot filled the hidden field
+  delete data._honey;
   const btn = form.querySelector('[type=submit]');
-  if (site.contactEndpoint) {
-    btn.disabled = true;
-    btn.textContent = 'Sending…';
-    try {
-      const res = await fetch(site.contactEndpoint, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify(data) });
-      if (!res.ok) throw new Error(res.status);
-      form.reset();
-      status.textContent = 'Message sent. Thank you for writing.';
-    } catch {
-      status.textContent = `Your message wasn’t sent. Check your connection and try again, or email ${site.email}.`;
-    } finally {
-      btn.disabled = false;
-      btn.textContent = 'Send message';
-    }
-  } else {
-    const subject = data.subject || `A message from ${data.name}`;
-    const body = `${data.message}\n\n${data.name}\n${data.email}`;
-    location.href = `mailto:${site.email}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
-    status.textContent = 'Your email app should open with the message ready to send.';
+  const label = btn.innerHTML;
+  const first = data.name.trim().split(/\s+/)[0];
+  if (!site.contactEndpoint) { openMail(data); return; }
+
+  btn.disabled = true;
+  btn.textContent = 'Sending…';
+  setStatus('', '');
+  try {
+    await sendMessage(data);
+    form.reset();
+    setStatus('is-ok', `Thank you, ${esc(first)}. Your message has been sent to ${esc(author.name)}.`);
+  } catch (err) {
+    // the message is kept in the form, and can go by email in one step
+    const why = /activat/i.test(err.message)
+      ? 'The contact form is waiting to be switched on (a one-time step in Meenakshi’s inbox).'
+      : 'The form couldn’t reach the mail service just now.';
+    setStatus('is-error', `${why} Your message is still here. <button type="button" class="btn btn--accent form__fallback">Send it by email instead</button>`);
+    status.querySelector('button').addEventListener('click', () => openMail(data));
+  } finally {
+    btn.disabled = false;
+    btn.innerHTML = label;
   }
 });
+
+function setStatus(cls, html) {
+  status.className = `form__status ${cls}`.trim();
+  status.innerHTML = html;
+}
+
+/** Sends the message through FormSubmit to the author's inbox. Rejects on any failure. */
+async function sendMessage(data) {
+  const clip = (v, max = 4000) => String(v || '').trim().slice(0, max);
+  const body = {
+    name: clip(data.name, 200), email: clip(data.email, 200), subject: clip(data.subject, 200), message: clip(data.message),
+    _subject: `Bharat Brahmee website: ${clip(data.subject, 200) || `a message from ${clip(data.name, 200)}`}`,
+    _replyto: clip(data.email, 200), _template: 'table', _captcha: 'false',
+  };
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 15000);
+  try {
+    const res = await fetch(site.contactEndpoint, {
+      method: 'POST',
+      keepalive: true,
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify(body),
+      signal: ctrl.signal,
+    });
+    const out = await res.json().catch(() => ({}));
+    if (!res.ok || String(out.success) === 'false') throw new Error(out.message || `HTTP ${res.status}`);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Opens the visitor's own email app with the message written out, addressed to the author. */
+function openMail(data) {
+  const subject = data.subject || `A message from ${data.name}`;
+  const body = `${data.message}\n\n${data.name}\n${data.email}`;
+  location.href = `mailto:${site.email}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+  setStatus('', 'Your email app should now open with the message ready. Press Send there to deliver it.');
+}
 
 /* ---------- scroll + resize loop ---------- */
 let ticking = false;
