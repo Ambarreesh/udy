@@ -1,5 +1,5 @@
 import {
-  site, chapters, tocChapters, motifs, journey, words, publication, author,
+  site, chapters, tocChapters, journey, words, publication, author,
   chapterById, readMinutes, chapterLabel,
 } from './content.js';
 import { coverCanvas } from './covers.js';
@@ -94,11 +94,6 @@ function updateNav(y) {
   navLinks.forEach((a) => a.toggleAttribute('aria-current', a === current));
 }
 
-
-/* ---------- marquee of themes ---------- */
-const themes = motifs;
-const group = `<div class="marquee__group">${themes.map((t) => `<span class="marquee__item">${esc(t)}<svg aria-hidden="true"><use href="#i-star"/></svg></span>`).join('')}</div>`;
-$('[data-marquee]').innerHTML = group + group;
 
 /* ---------- hero: 3D book ---------- */
 const hero = $('.hero');
