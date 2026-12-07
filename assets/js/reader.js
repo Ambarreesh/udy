@@ -362,6 +362,7 @@ function pageEl(i, side) {
   const p = pages[i];
   art.className = `pg pg--${side === 'left' ? 'left' : 'right'}`;
   art.dataset.i = i;
+  art.dataset.v = layoutV;
   if (p.kind === 'cover') {
     art.classList.add('pg--cover');
     art.innerHTML = `<img src="${site.cover}" alt="Cover of Bharat Brahmee, from ${esc(site.author)}" draggable="false">`;
@@ -377,6 +378,14 @@ function pageEl(i, side) {
   return art;
 }
 const blankEl = () => Object.assign(document.createElement('article'), { className: 'pg pg--blank' });
+
+// Put page i in a slot. The page already there, or one carried by the leaf that just landed, is kept
+// rather than rebuilt: rebuilding re-decodes its photographs, which flickers at the end of a turn.
+function placePage(slot, i, side, pool = []) {
+  const match = (el) => el && el.dataset.i === String(i) && el.dataset.v === String(layoutV) && el.classList.contains(`pg--${side}`);
+  if (slot.children.length === 1 && match(slot.firstElementChild)) return;
+  slot.replaceChildren(pool.find(match) || pageEl(i, side));
+}
 
 function setClosed(s) {
   if (single) { delete book.dataset.closed; return; }
@@ -399,14 +408,15 @@ function setStacks(s) {
 
 // where the reader is, kept apart from the spread so that re-layouts never drift
 let readAt = null;
-function show(s, fade = false, keepPlace = false, at = null) {
+let layoutV = 0;
+function show(s, fade = false, keepPlace = false, at = null, pool = []) {
   cur = clamp(s, 0, maxSpread());
   if (at != null) readAt = pages[at].a;
   else if (!keepPlace || !readAt) readAt = pages[viewPages(cur)[0]].a;
-  if (single) slotR.replaceChildren(pageEl(cur, 'right'));
+  if (single) placePage(slotR, cur, 'right', pool);
   else {
-    slotL.replaceChildren(pageEl(2 * cur - 1, 'left'));
-    slotR.replaceChildren(pageEl(2 * cur, 'right'));
+    placePage(slotL, 2 * cur - 1, 'left', pool);
+    placePage(slotR, 2 * cur, 'right', pool);
   }
   if (fade) {
     [slotL, slotR].forEach((el) => {
@@ -418,14 +428,27 @@ function show(s, fade = false, keepPlace = false, at = null) {
   setClosed(cur);
   setStacks(cur);
   updateUI();
-  save();
-  preload(cur);
+  afterTurn();
 }
+
+// saving and fetching photos wait until the page has settled, so they never cost a frame of a turn
+let settleTimer = 0;
+function afterTurn() {
+  clearTimeout(settleTimer);
+  settleTimer = setTimeout(() => {
+    const run = () => { save(); preload(cur); };
+    if (window.requestIdleCallback) requestIdleCallback(run, { timeout: 400 });
+    else run();
+  }, 120);
+}
+window.addEventListener('pagehide', () => { if (pages.length) save(); });
 
 /* ---------- the turning leaf ---------- */
 let turning = null;
+let queued = 0; // further presses in the same direction while a page is still turning
 const easeInOut = (k) => (k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2);
 const easeOut = (k) => 1 - Math.pow(1 - k, 3);
+const easeLinearOut = (k) => 1 - Math.pow(1 - k, 1.6); // for turns that follow straight on from another
 
 function startTurn(dir) {
   const from = cur;
@@ -501,12 +524,20 @@ function startTurn(dir) {
     },
     end() {
       cancelAnimationFrame(t.raf);
-      leaf.remove();
       $$('.cast', book).forEach((c) => c.remove());
       turning = null;
-      show(t.target >= 1 ? to : from);
+      const landed = t.target >= 1;
+      show(landed ? to : from, false, false, null, [front, back]);
+      leaf.remove();
+      // presses that came during the turn carry straight on, a little quicker
+      if (landed && queued > 0 && canGo(dir)) {
+        queued--;
+        startTurn(dir).animateTo(1, turnMs() * 0.7, queued ? easeLinearOut : easeInOut);
+      } else queued = 0;
     },
-    finish() { t.end(); },
+    // hurry the rest of the way, keeping the page's speed: no jump, no restart
+    hurry() { t.animateTo(t.target, turnMs() * 0.5, easeOut); },
+    finish() { queued = 0; t.end(); },
   };
   t.set(0);
   turning = t;
@@ -522,7 +553,14 @@ function nudge(dir) {
 }
 
 function go(dir) {
-  if (turning) turning.finish();
+  if (turning) {
+    if (drag?.turn === turning) return; // a finger is holding this page
+    const forward = turning.target >= 1;
+    if (dir === turning.dir && forward) { queued = Math.min(queued + 1, 2); turning.hurry(); return; }
+    if (dir === turning.dir) { turning.animateTo(1, turnMs() * 0.7, easeOut); return; } // was settling back: send it over
+    if (forward) { queued = 0; turning.animateTo(0, turnMs() * 0.6, easeOut); return; } // change of mind: bring it back
+    turning.finish();
+  }
   if (!canGo(dir)) { nudge(dir); return; }
   if (single) setChrome(false);
   if (prefs.turn === 'fade' || reduce) { show(cur + dir, true); return; }
@@ -531,6 +569,7 @@ function go(dir) {
 
 function jump(s, at = null) {
   if (turning) turning.finish();
+  queued = 0;
   s = clamp(s, 0, maxSpread());
   if (s !== cur && Math.abs(s - cur) === 1 && at == null) { go(s - cur); return; }
   if (s === cur) { if (at != null) readAt = pages[at].a; return; }
@@ -564,14 +603,23 @@ stage.addEventListener('pointermove', (e) => {
     return;
   }
   const span = single ? geo.pw * 0.85 : geo.pw * 1.5;
-  drag.turn.set(clamp((drag.turn.dir > 0 ? -dx : dx) / span, 0, 1));
+  drag.v = clamp((drag.turn.dir > 0 ? -dx : dx) / span, 0, 1);
+  if (!drag.raf) {
+    drag.raf = requestAnimationFrame(() => {
+      if (!drag?.turn) return;
+      drag.raf = 0;
+      drag.turn.set(drag.v);
+    });
+  }
 });
 function endDrag(e, cancelled) {
   if (!drag || e.pointerId !== drag.id) return;
   const d = drag;
   drag = null;
+  cancelAnimationFrame(d.raf);
   if (d.fadeDir) { show(cur + d.fadeDir, true); return; }
   if (d.turn) {
+    if (d.v != null) d.turn.set(d.v);
     const [x1, t1] = d.samples[0];
     const [x2, t2] = d.samples[d.samples.length - 1];
     const v = (x2 - x1) / Math.max(1, t2 - t1); // px per ms
@@ -746,17 +794,21 @@ function syncSettings() {
   sizeOut.textContent = `${prefs.size + 1} of ${SIZES.length}`;
   $('[data-size="-1"]').disabled = prefs.size <= 0;
   $('[data-size="1"]').disabled = prefs.size >= SIZES.length - 1;
-  $$('[data-spacing]').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.spacing === prefs.spacing)));
+  $$('button[data-spacing]').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.spacing === prefs.spacing)));
   $$('[data-theme-btn]').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.themeBtn === prefs.theme)));
   $$('[data-turn]').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.turn === prefs.turn)));
   store.set('bb:reader', prefs);
 }
-$$('[data-size]').forEach((b) => b.addEventListener('click', () => {
-  prefs.size = clamp(prefs.size + +b.dataset.size, 0, SIZES.length - 1);
+// buttons only: <html> carries data-spacing too, and a listener on it would re-lay out the book on every click
+$$('button[data-size]').forEach((b) => b.addEventListener('click', () => {
+  const size = clamp(prefs.size + +b.dataset.size, 0, SIZES.length - 1);
+  if (size === prefs.size) return;
+  prefs.size = size;
   syncSettings();
   relayout();
 }));
-$$('[data-spacing]').forEach((b) => b.addEventListener('click', () => {
+$$('button[data-spacing]').forEach((b) => b.addEventListener('click', () => {
+  if (b.dataset.spacing === prefs.spacing) return;
   prefs.spacing = b.dataset.spacing;
   root.dataset.spacing = prefs.spacing;
   syncSettings();
@@ -803,21 +855,24 @@ function save() {
 }
 
 /* load the photos of the pages around the reader */
-const preloaded = new Set();
+const decoded = new Map(); // src -> Image, held so the browser keeps the decoded picture
 function preload(s) {
   const want = [];
-  for (let k = s - 1; k <= s + 2; k++) viewPages(clamp(k, 0, maxSpread())).forEach((i) => want.push(i));
+  for (let k = s - 1; k <= s + 3; k++) viewPages(clamp(k, 0, maxSpread())).forEach((i) => want.push(i));
   want.forEach((i) => {
     const h = pages[i] && pages[i].html;
     if (!h) return;
     for (const m of h.matchAll(/data-src="([^"]+)"/g)) {
-      if (preloaded.has(m[1])) continue;
-      preloaded.add(m[1]);
+      const src = m[1];
+      if (decoded.has(src)) { const img = decoded.get(src); decoded.delete(src); decoded.set(src, img); continue; }
       const img = new Image();
       img.decoding = 'async';
-      img.src = m[1];
+      img.src = src;
+      img.decode().catch(() => {});
+      decoded.set(src, img);
     }
   });
+  while (decoded.size > 24) decoded.delete(decoded.keys().next().value);
 }
 
 /* ---------- toast ---------- */
@@ -836,6 +891,7 @@ function hideToast() { toastEl.classList.remove('is-on'); }
 function relayout() {
   if (turning) turning.finish();
   computeGeometry();
+  layoutV++;
   paginate();
   buildToc();
   show(spreadOf(readAt ? pageForAnchor(readAt) : 0), false, true);

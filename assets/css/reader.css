@@ -169,7 +169,9 @@ body.reader {
   overflow: hidden;
 }
 .leaf__face > .pg { position: absolute; inset: 0; }
+.leaf__front { transform: rotateY(0deg); }
 .leaf__back { transform: rotateY(180deg); }
+.leaf__face > .pg, .slot > .pg { contain: layout style; }
 .leaf__shade {
   position: absolute;
   inset: 0;

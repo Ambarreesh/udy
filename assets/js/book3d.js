@@ -21,15 +21,19 @@ const ss = (a, b, v) => { const t = clamp((v - a) / (b - a)); return t * t * (3 
 const easeIO = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
 const easeOut = (t) => 1 - Math.pow(1 - t, 3);
 
-export function createBook(canvas, { site, chapter, coverImg = null, reduce = false }) {
+export function createBook(canvas, { site, chapter, coverImg = null, reduce = false, onLost = null, onRestored = null }) {
   // a light scene: pale blocks on a near-white floor, the star laid in saffron
   const BG = 0xfffcf7;
   const SAFFRON = new THREE.Color('#E0601F'); // converted to linear by three's colour management
   const STONE = new THREE.Color('#EDE6DA');
   const narrowStart = canvas.clientWidth / Math.max(1, canvas.clientHeight) < 0.95;
+  // phones and modest machines get a lighter scene, so the page never runs out of graphics memory
+  const coarse = matchMedia('(pointer: coarse)').matches;
+  const low = coarse || (navigator.deviceMemory || 8) <= 4 || (navigator.hardwareConcurrency || 8) <= 4;
 
-  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  // 'default' power: asking for the discrete GPU makes some laptops switch GPUs and flash the screen
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'default' });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, low ? 1.5 : 2));
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.NeutralToneMapping; // keeps whites white, unlike ACES
   renderer.toneMappingExposure = 1.0;
@@ -42,6 +46,7 @@ export function createBook(canvas, { site, chapter, coverImg = null, reduce = fa
   const pmrem = new THREE.PMREMGenerator(renderer);
   scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
   scene.environmentIntensity = 0.6;
+  pmrem.dispose();
 
   const camera = new THREE.PerspectiveCamera(30, 1, 0.1, 100);
   camera.position.set(0, 2.4, 16);
@@ -51,7 +56,7 @@ export function createBook(canvas, { site, chapter, coverImg = null, reduce = fa
   const key = new THREE.DirectionalLight(0xfff4e8, 2.2);
   key.position.set(-5, 8, 8);
   key.castShadow = true;
-  key.shadow.mapSize.set(2048, 2048);
+  key.shadow.mapSize.setScalar(low ? 1024 : 2048);
   key.shadow.camera.left = -12; key.shadow.camera.right = 12;
   key.shadow.camera.top = 12; key.shadow.camera.bottom = -12;
   key.shadow.camera.near = 1; key.shadow.camera.far = 40;
@@ -104,40 +109,54 @@ export function createBook(canvas, { site, chapter, coverImg = null, reduce = fa
 
   const cube = new THREE.BoxGeometry(CELL * 0.9, 1, CELL * 0.9);
   cube.translate(0, 0.5, 0);
-  const stoneMat = new THREE.MeshStandardMaterial({ color: STONE, roughness: 0.9, metalness: 0, envMapIntensity: 0.5 });
-  const field = new THREE.InstancedMesh(cube, stoneMat, cells.length);
-  field.receiveShadow = true;
-  scene.add(field);
-  const glowMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.6, metalness: 0, envMapIntensity: 0.5 });
-  const glow = new THREE.InstancedMesh(cube, glowMat, Math.max(1, glowCells.length));
-  glow.receiveShadow = true;
-  glow.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(Math.max(1, glowCells.length) * 3), 3);
-  scene.add(glow);
-
-  const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), pos = new THREE.Vector3(), scl = new THREE.Vector3(1, 1, 1);
+  const m4 = new THREE.Matrix4();
   const col = new THREE.Color();
-  const heightAt = (x, z, t, sd) => 0.3 + 0.22 * Math.sin(x * 0.34 + t * 0.55) * Math.cos(z * 0.29 - t * 0.42) + 0.12 * Math.abs(sd);
+  const uTime = { value: 0 };
+  // the blocks rise and fall in the vertex shader: the CPU places them once and never again
+  const waving = (mat, lift) => {
+    mat.onBeforeCompile = (sh) => {
+      sh.uniforms.uTime = uTime;
+      sh.vertexShader = sh.vertexShader
+        .replace('#include <common>', '#include <common>\nattribute float aSeed;\nuniform float uTime;')
+        .replace('#include <begin_vertex>', `#include <begin_vertex>
+          vec2 ip = vec2(instanceMatrix[3][0], instanceMatrix[3][2]);
+          transformed.y *= 0.3 + 0.22 * sin(ip.x * 0.34 + uTime * 0.55) * cos(ip.y * 0.29 - uTime * 0.42) + 0.12 * abs(aSeed) + ${lift.toFixed(2)};`);
+    };
+    mat.customProgramCacheKey = () => `wave-${lift}`;
+    return mat;
+  };
+  const instanced = (list, mat) => {
+    const n = Math.max(1, list.length);
+    const g = cube.clone();
+    const seeds = new Float32Array(n);
+    list.forEach((c, i) => (seeds[i] = c.seed));
+    g.setAttribute('aSeed', new THREE.InstancedBufferAttribute(seeds, 1));
+    const mesh = new THREE.InstancedMesh(g, mat, n);
+    list.forEach((c, i) => mesh.setMatrixAt(i, m4.makeTranslation(c.x, FLOOR, c.z)));
+    mesh.count = list.length;
+    mesh.receiveShadow = true;
+    mesh.frustumCulled = false; // heights change on the GPU, so the CPU's bounds would be stale
+    scene.add(mesh);
+    return mesh;
+  };
+  const stoneMat = new THREE.MeshStandardMaterial({ color: STONE, roughness: 0.9, metalness: 0, envMapIntensity: 0.5 });
+  instanced(cells, waving(stoneMat, 0));
+  const glowMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.6, metalness: 0, envMapIntensity: 0.5 });
+  const glow = instanced(glowCells, waving(glowMat, 0.18));
+  glow.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(Math.max(1, glowCells.length) * 3), 3);
+
   const GK = narrowStart ? 0.62 : 1; // calmer glow on phones, where it sits behind the CTA
   function updateField(t, glowBoost) {
     const ts = reduce ? 0 : t / 1000;
-    cells.forEach((cl, i) => {
-      scl.y = heightAt(cl.x, cl.z, ts, cl.seed);
-      pos.set(cl.x, FLOOR, cl.z);
-      field.setMatrixAt(i, m4.compose(pos, q, scl));
-    });
-    field.instanceMatrix.needsUpdate = true;
+    uTime.value = ts;
     const reveal = reduce ? 1 : clamp((t - 300) / 2600);
     glowCells.forEach((g, i) => {
-      scl.y = heightAt(g.x, g.z, ts, g.seed) + 0.18;
-      pos.set(g.x, FLOOR, g.z);
-      glow.setMatrixAt(i, m4.compose(pos, q, scl));
       const on = ss(g.d / maxD - 0.08, g.d / maxD + 0.04, reveal * 1.1);
       const pulse = 0.78 + 0.22 * Math.sin(ts * 1.6 - g.d * 0.9);
       // the star's blocks turn from stone to saffron as it is revealed
       col.copy(STONE).lerp(SAFFRON, clamp(on * (0.82 + 0.18 * pulse) * (GK + 0.25) * (1 + glowBoost * 0.1)));
       glow.setColorAt(i, col);
     });
-    glow.instanceMatrix.needsUpdate = true;
     glow.instanceColor.needsUpdate = true;
     ember.intensity = 14 * (0.5 + 0.5 * reveal) * (1 + glowBoost * 0.6);
     halo.material.opacity = 0.35 * GK * (0.85 + glowBoost * 0.3) * reveal * (0.9 + 0.1 * Math.sin(ts * 1.6));
@@ -172,30 +191,46 @@ export function createBook(canvas, { site, chapter, coverImg = null, reduce = fa
   scene.add(halo);
 
   // textures
-  const aniso = renderer.capabilities.getMaxAnisotropy();
+  const aniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  // a phone shows the pages a few hundred pixels wide: half-size textures look the same and use a quarter of the memory
+  const shrink = (cnv) => {
+    if (!coarse || cnv.width < 512) return cnv;
+    const c = document.createElement('canvas');
+    c.width = Math.round(cnv.width / 2);
+    c.height = Math.round(cnv.height / 2);
+    c.getContext('2d').drawImage(cnv, 0, 0, c.width, c.height);
+    return c;
+  };
   const tex = (cnv, srgb = true) => {
-    const t = new THREE.CanvasTexture(cnv);
+    const t = new THREE.CanvasTexture(shrink(cnv));
     if (srgb) t.colorSpace = THREE.SRGBColorSpace;
     t.anisotropy = aniso;
     return t;
   };
 
-  const foilMat = (fn) => new THREE.MeshStandardMaterial({
-    map: tex(fn('color')),
-    metalnessMap: tex(fn('metal'), false),
-    roughnessMap: tex(fn('rough'), false),
-    bumpMap: tex(fn('metal'), false),
-    bumpScale: 1.2,
-    metalness: 1,
-    roughness: 1,
-  });
+  const foilMat = (fn) => {
+    const metal = tex(fn('metal'), false); // the foil's relief follows its metal mask: one texture serves both
+    return new THREE.MeshStandardMaterial({
+      map: tex(fn('color')),
+      metalnessMap: metal,
+      roughnessMap: tex(fn('rough'), false),
+      bumpMap: metal,
+      bumpScale: 1.2,
+      metalness: 1,
+      roughness: 1,
+    });
+  };
 
   const leather = new THREE.MeshStandardMaterial({ color: 0x0b2f23, roughness: 0.7 });
   const coverMat = foilMat((m) => coverCanvas(site, m, coverImg));
   const spineMat = foilMat((m) => spineCanvas(site, m));
   const backMat = new THREE.MeshStandardMaterial({ map: tex(backCanvas()), roughness: 0.75 });
   const endMat = new THREE.MeshStandardMaterial({ map: tex(endpaperCanvas()), roughness: 0.85 });
-  const pageMat = (cnv) => new THREE.MeshStandardMaterial({ map: tex(cnv), roughness: 0.95 });
+  const pageMats = new Map();
+  const pageMat = (cnv) => {
+    if (!pageMats.has(cnv)) pageMats.set(cnv, new THREE.MeshStandardMaterial({ map: tex(cnv), roughness: 0.95 }));
+    return pageMats.get(cnv);
+  };
   const plain = new THREE.MeshStandardMaterial({ color: 0xf3e8d2, roughness: 0.95 });
   const edgeV = new THREE.MeshStandardMaterial({ map: tex(edgeCanvas('v')), roughness: 0.95 });
   const edgeH = new THREE.MeshStandardMaterial({ map: tex(edgeCanvas('h')), roughness: 0.95 });
@@ -230,9 +265,10 @@ export function createBook(canvas, { site, chapter, coverImg = null, reduce = fa
   coverPivot.add(cover);
   inner.add(coverPivot);
 
+  const blankBack = textPageCanvas('back-blank', site);
   const pageFaces = [
-    [textPageCanvas('halftitle', site), textPageCanvas('back-blank', site)],
-    [textPageCanvas('dedication', site), textPageCanvas('back-blank', site)],
+    [textPageCanvas('halftitle', site), blankBack],
+    [textPageCanvas('dedication', site), blankBack],
     [textPageCanvas('epigraph', site), textPageCanvas('back-frontis', site)],
   ];
   const pages = pageFaces.map(([front, backFace], k) => {
@@ -268,7 +304,7 @@ export function createBook(canvas, { site, chapter, coverImg = null, reduce = fa
   let target = 0, cur = 0;
   let hover = 0, hoverT = 0;
   const ptr = { x: 0, y: 0, tx: 0, ty: 0 };
-  const t0 = performance.now();
+  let t0 = performance.now();
 
   function pose(p, t) {
     const intro = reduce ? 1 : easeOut(clamp((t - 150) / 1700));
@@ -298,28 +334,78 @@ export function createBook(canvas, { site, chapter, coverImg = null, reduce = fa
     });
   }
 
-  // loop, only while visible
-  let visible = true, raf = 0;
-  const io = new IntersectionObserver(([e]) => {
-    visible = e.isIntersecting;
-    if (visible && !raf) raf = requestAnimationFrame(frame);
-  });
+  // loop: runs only while the hero is on screen, the tab is showing and the GPU context is alive
+  let visible = true, started = false, lost = false, raf = 0, last = 0, slow = 0;
+  const running = () => started && visible && !lost && !document.hidden;
+  const wake = () => { if (running() && !raf) { last = 0; raf = requestAnimationFrame(frame); } };
+  const io = new IntersectionObserver(([e]) => { visible = e.isIntersecting; wake(); });
   io.observe(canvas);
+  document.addEventListener('visibilitychange', wake);
+
+  // three.js keeps the context restorable; stop drawing until the browser hands it back
+  canvas.addEventListener('webglcontextlost', () => {
+    lost = true;
+    cancelAnimationFrame(raf);
+    raf = 0;
+    onLost?.();
+  });
+  canvas.addEventListener('webglcontextrestored', () => {
+    lost = false;
+    onRestored?.();
+    wake();
+  });
+
+  // the same easing at 60, 90 or 120 frames a second
+  const follow = (k, f) => 1 - Math.pow(1 - k, f);
 
   function frame(now) {
     raf = 0;
-    const k = reduce ? 1 : 0.085;
+    const dt = last ? Math.min(100, now - last) : 1000 / 60;
+    last = now;
+    const f = dt / (1000 / 60);
+    const k = reduce ? 1 : follow(0.14, f);
     cur += (target - cur) * k;
     if (Math.abs(target - cur) < 0.0001) cur = target;
-    ptr.x += (ptr.tx - ptr.x) * 0.06;
-    ptr.y += (ptr.ty - ptr.y) * 0.06;
-    hoverT += (hover - hoverT) * 0.1;
+    ptr.x += (ptr.tx - ptr.x) * follow(0.06, f);
+    ptr.y += (ptr.ty - ptr.y) * follow(0.06, f);
+    hoverT += (hover - hoverT) * follow(0.1, f);
     pose(cur, now - t0);
     updateField(now - t0, ss(0.6, 1, cur) * 0.5);
     renderer.render(scene, camera);
-    if (visible) raf = requestAnimationFrame(frame);
+    // on a machine that cannot keep up, draw fewer pixels rather than drop frames
+    if (now - t0 > 2500) {
+      slow = dt > 26 ? slow + 1 : Math.max(0, slow - 1);
+      if (slow > 40 && renderer.getPixelRatio() > 1) {
+        renderer.setPixelRatio(Math.max(1, renderer.getPixelRatio() - 0.5));
+        layout();
+        slow = 0;
+      }
+    }
+    if (running()) raf = requestAnimationFrame(frame);
   }
-  raf = requestAnimationFrame(frame);
+
+  // upload textures and compile shaders a frame at a time before the first draw, so nothing stalls on screen
+  const nextFrame = () => new Promise((r) => requestAnimationFrame(r));
+  const ready = (async () => {
+    try {
+      const textures = new Set();
+      scene.traverse((o) => [].concat(o.material || []).forEach((m) =>
+        ['map', 'metalnessMap', 'roughnessMap', 'bumpMap'].forEach((key) => m[key] && textures.add(m[key]))));
+      for (const t of textures) { renderer.initTexture(t); await nextFrame(); }
+      pages.forEach((pv) => (pv.visible = true));
+      if (renderer.compileAsync) await renderer.compileAsync(scene, camera);
+      else renderer.compile(scene, camera);
+      pages.forEach((pv) => (pv.visible = false));
+    } catch (err) {
+      console.warn('3D book warm-up skipped', err);
+    }
+    started = true;
+    t0 = performance.now();
+    pose(cur, 0);
+    updateField(0, 0);
+    renderer.render(scene, camera);
+    wake();
+  })();
 
   if (!reduce) {
     window.addEventListener('pointermove', (e) => {
@@ -342,6 +428,7 @@ export function createBook(canvas, { site, chapter, coverImg = null, reduce = fa
   }
 
   return {
+    ready,
     setProgress(p) { target = clamp(p); },
     setHover(v) { hover = v ? 1 : 0; },
     hits,

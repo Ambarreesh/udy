@@ -9,6 +9,7 @@ const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
 const ss = (a, b, v) => { const t = clamp((v - a) / (b - a)); return t * t * (3 - 2 * t); };
+const M = { vh: window.innerHeight, heroTop: 0, heroSpan: 1, jTop: 0, jSpan: 1, qTop: 0, qH: 0, links: [] };
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
 /* ---------- static bits from content ---------- */
@@ -31,13 +32,17 @@ if (saved && chapterById(saved.id)) {
 /* ---------- smooth scroll ---------- */
 let lenis = null;
 function startLenis() {
-  if (reduce || !window.Lenis) return;
-  lenis = new window.Lenis({ lerp: 0.09, wheelMultiplier: 0.95 });
+  if (lenis || reduce || !window.Lenis) return;
+  // wheel and trackpad only: touch keeps the phone's own scrolling, which is already smooth
+  lenis = new window.Lenis({ lerp: 0.1, wheelMultiplier: 1, smoothWheel: true, syncTouch: false });
+  lenis.on('scroll', onScroll);
   const raf = (t) => { lenis.raf(t); requestAnimationFrame(raf); };
   requestAnimationFrame(raf);
 }
-if (document.readyState === 'complete') startLenis();
-else window.addEventListener('load', startLenis);
+// the Lenis script is deferred, so it is ready by DOMContentLoaded; no need to wait for every image
+if (document.readyState !== 'loading') startLenis();
+else document.addEventListener('DOMContentLoaded', startLenis);
+window.addEventListener('load', startLenis);
 
 function scrollToEl(target, offset = 0) {
   if (lenis) lenis.scrollTo(target, { offset, duration: 1.4 });
@@ -75,21 +80,17 @@ function closeMenu() {
 menuBtn.addEventListener('click', () => (menu.hidden ? openMenu() : closeMenu()));
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMenu(); });
 
-const toned = $$('[data-tone]').filter((el) => el !== nav);
 const navLinks = $$('.nav__links a');
 let lastY = 0;
+let navCurrent;
 function updateNav(y) {
-  const probe = 40;
-  const sec = toned.find((el) => { const r = el.getBoundingClientRect(); return r.top <= probe && r.bottom > probe; });
-  nav.classList.toggle('is-solid', y > window.innerHeight * 0.9);
-  const heroEnd = $('.hero').offsetHeight - window.innerHeight;
-  nav.classList.toggle('is-hidden', y > lastY && y > heroEnd + 200 && menu.hidden);
+  nav.classList.toggle('is-solid', y > M.vh * 0.9);
+  nav.classList.toggle('is-hidden', y > lastY && y > M.heroTop + M.heroSpan + 200 && menu.hidden);
   lastY = y;
   let current = null;
-  for (const a of navLinks) {
-    const t = $(a.getAttribute('href'));
-    if (t && t.getBoundingClientRect().top < window.innerHeight * 0.4) current = a;
-  }
+  navLinks.forEach((a, i) => { if (M.links[i] - y < M.vh * 0.4) current = a; });
+  if (current === navCurrent) return;
+  navCurrent = current;
   navLinks.forEach((a) => a.toggleAttribute('aria-current', a === current));
 }
 
@@ -139,9 +140,16 @@ async function cssBookCover() {
   if (reduce || !webgl) { document.documentElement.classList.add('no-3d'); return; }
   try {
     const { createBook } = await import('./book3d.js');
-    book = createBook(canvas, { site, chapter: chapters[0], coverImg: await coverReady, reduce });
-    document.documentElement.classList.add('has-3d');
+    const root = document.documentElement;
+    book = createBook(canvas, {
+      site, chapter: chapters[0], coverImg: await coverReady, reduce,
+      // if the browser takes the graphics context away (low memory, GPU reset), show the cover picture instead
+      onLost: () => root.classList.add('gl-lost'),
+      onRestored: () => root.classList.remove('gl-lost'),
+    });
     onScroll();
+    await book.ready;
+    root.classList.add('has-3d');
   } catch (err) {
     console.warn('3D book unavailable, using CSS book', err);
     document.documentElement.classList.add('no-3d');
@@ -149,10 +157,19 @@ async function cssBookCover() {
 })();
 
 // the book itself is clickable: it opens (scrolls to the end of the hero)
+let hoverPt = null;
 canvas.addEventListener('pointermove', (e) => {
-  const over = book?.hits(e.clientX, e.clientY);
-  book?.setHover(over && heroProgress < 0.15);
-  canvas.style.cursor = over ? 'pointer' : 'default';
+  if (e.pointerType !== 'mouse' || !book) return;
+  const queued = hoverPt;
+  hoverPt = [e.clientX, e.clientY];
+  if (queued) return;
+  requestAnimationFrame(() => {
+    if (!hoverPt) return;
+    const over = book.hits(hoverPt[0], hoverPt[1]);
+    hoverPt = null;
+    book.setHover(over && heroProgress < 0.15);
+    canvas.style.cursor = over ? 'pointer' : 'default';
+  });
 });
 canvas.addEventListener('pointerleave', () => book?.setHover(false));
 canvas.addEventListener('click', (e) => {
@@ -161,12 +178,11 @@ canvas.addEventListener('click', (e) => {
   else location.href = 'read.html?c=prayer';
 });
 
-let heroProgress = 0;
-function updateHero() {
+let heroProgress = -1;
+function updateHero(y) {
   if (document.documentElement.classList.contains('no-3d')) return;
-  const r = hero.getBoundingClientRect();
-  const total = hero.offsetHeight - window.innerHeight;
-  const p = clamp(-r.top / total);
+  const p = clamp((y - M.heroTop) / M.heroSpan);
+  if (p === heroProgress) return;
   heroProgress = p;
   book?.setProgress(p);
   const fade = ss(0.03, 0.22, p);
@@ -176,7 +192,8 @@ function updateHero() {
   stage.style.setProperty('--open', ss(0.02, 0.42, p).toFixed(3));
   stage.style.setProperty('--end', end.toFixed(3));
   heroCopy.toggleAttribute('inert', fade > 0.6);
-  heroCount.textContent = String(Math.round(p * 100)).padStart(3, '0');
+  const count = String(Math.round(p * 100)).padStart(3, '0');
+  if (heroCount.textContent !== count) heroCount.textContent = count;
   heroEnd.classList.toggle('is-on', end > 0.05);
 }
 
@@ -261,15 +278,18 @@ function layoutJourney() {
     jSec.style.height = '';
     track.style.transform = '';
   }
+  journeyP = -1;
 }
-function updateJourney() {
+let journeyP = -1;
+function updateJourney(y) {
   if (!hScroll) return;
-  const r = jSec.getBoundingClientRect();
-  const total = jSec.offsetHeight - window.innerHeight;
-  const p = clamp(-r.top / total);
-  track.style.transform = `translate3d(${-p * +jSec.dataset.dist}px,0,0)`;
+  const p = clamp((y - M.jTop) / M.jSpan);
+  if (p === journeyP) return;
+  journeyP = p;
+  track.style.transform = `translate3d(${(-p * +jSec.dataset.dist).toFixed(1)}px,0,0)`;
   jProgress.style.setProperty('--jp', p.toFixed(4));
-  jCount.textContent = String(Math.min(journey.length, 1 + Math.floor(p * journey.length))).padStart(2, '0');
+  const n = String(Math.min(journey.length, 1 + Math.floor(p * journey.length))).padStart(2, '0');
+  if (jCount.textContent !== n) jCount.textContent = n;
 }
 
 /* ---------- words ---------- */
@@ -286,11 +306,14 @@ $('[data-words]').innerHTML = words.more.map((q) => {
   const c = chapterById(q.from);
   return `<li><q>${esc(q.text)}</q><a class="link" href="read.html?c=${c.id}">${esc(chapterLabel(c))}: ${esc(c.title)}</a></li>`;
 }).join('');
-function updateWords() {
+let wordsP = -1;
+function updateWords(y) {
   if (reduce) return;
-  const r = quote.getBoundingClientRect();
-  const vh = window.innerHeight;
-  const p = clamp((vh * 0.85 - r.top) / (vh * 0.85 - vh * 0.25 + r.height * 0.4));
+  const vh = M.vh;
+  const top = M.qTop - y;
+  const p = clamp((vh * 0.85 - top) / (vh * 0.85 - vh * 0.25 + M.qH * 0.4));
+  if (p === wordsP) return; // off screen, or nothing moved: leave the words alone
+  wordsP = p;
   const n = wordEls.length;
   wordEls.forEach((w, i) => {
     const v = clamp(p * n * 1.15 - i);
@@ -422,6 +445,21 @@ function openMail(data) {
 }
 
 /* ---------- scroll + resize loop ---------- */
+// Positions are measured once (and again whenever the page changes size), so each scroll frame
+// is only arithmetic and style writes: no layout reads, no forced reflow.
+function measure() {
+  const y = window.scrollY;
+  const top = (el) => el.getBoundingClientRect().top + y;
+  M.vh = window.innerHeight;
+  M.heroTop = top(hero);
+  M.heroSpan = Math.max(1, hero.offsetHeight - M.vh);
+  M.jTop = top(jSec);
+  M.jSpan = Math.max(1, jSec.offsetHeight - M.vh);
+  M.qTop = top(quote);
+  M.qH = quote.offsetHeight;
+  M.links = navLinks.map((a) => { const t = $(a.getAttribute('href')); return t ? top(t) : Infinity; });
+  heroProgress = journeyP = wordsP = -1; // redraw everything at the new positions
+}
 let ticking = false;
 function onScroll() {
   if (ticking) return;
@@ -429,14 +467,22 @@ function onScroll() {
   requestAnimationFrame(() => {
     ticking = false;
     const y = window.scrollY;
-    updateHero();
+    updateHero(y);
     updateNav(y);
-    updateJourney();
-    updateWords();
+    updateJourney(y);
+    updateWords(y);
   });
 }
+function relayout() {
+  layoutJourney();
+  measure();
+  onScroll();
+}
+let resizeRaf = 0;
+const queueRelayout = () => { cancelAnimationFrame(resizeRaf); resizeRaf = requestAnimationFrame(relayout); };
 window.addEventListener('scroll', onScroll, { passive: true });
-window.addEventListener('resize', () => { layoutJourney(); onScroll(); });
-layoutJourney();
-onScroll();
-window.addEventListener('load', () => { layoutJourney(); onScroll(); lenis?.resize?.(); });
+window.addEventListener('resize', queueRelayout);
+// fonts, photos and the journey's height can all move things: re-measure when the page's height changes
+new ResizeObserver(() => { measure(); onScroll(); }).observe(document.body);
+relayout();
+window.addEventListener('load', () => { relayout(); lenis?.resize?.(); });
